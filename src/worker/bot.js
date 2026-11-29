@@ -1122,8 +1122,8 @@ export async function completeWebAppVerification(env, requestOrigin, verifyId, o
   const ttlDays = Math.max(1, Number(config.pmBot.verifiedDays || 30));
   const hasPending = Array.isArray(state.pending) && state.pending.length > 0;
   const doneText = hasPending
-    ? `✅ <b>${methodLabel}已通过！</b>您的消息已自动送达给主人，请耐心等待回复（也可继续直接打字补充）🌸`
-    : `✅ <b>${methodLabel}已通过！</b>\n\n现在您可以直接在下方输入框打字（或发图片 / 语音）给主人留言啦 🌸`;
+    ? `✅ <b>${methodLabel}已通过！</b>您的消息已自动送达，请耐心等待回复（也可继续直接打字补充）`
+    : `✅ <b>${methodLabel}已通过！</b>\n\n可以直接留言`;
   const doneMarkup =
     !hasPending && config.pmBot.showPanelButtonInWelcome !== false
       ? { inline_keyboard: [[buildPanelButton(env, requestOrigin, '✨ 查看个人面板', { isGroup: false })]] }
@@ -1349,7 +1349,7 @@ async function startVerificationChallenge(env, requestOrigin, msg, config, risk 
   if (fromStart && config.pmBot.enableStartWelcome !== false) {
     const rawWelcome = String(config.pmBot.welcomeText || '').trim().slice(0, 500);
     const welcomeImg = String(config.pmBot.welcomeImageUrl || '').trim();
-    const titleHtml = `🌸 <b>${escapeHtml(config.profile.displayName || 'RosePanel')}</b>`;
+    const titleHtml = ` <b>${escapeHtml(config.profile.displayName || 'RosePanel')}</b>`;
     if (welcomeImg) {
       const sentPhoto = await tgCall(env, 'sendPhoto', {
         chat_id: msg.chat.id,
@@ -1497,7 +1497,7 @@ async function handlePrivatePanelCommand(
     }
   }
 
-  const header = `🌸 <b>${escapeHtml(config.profile.displayName)}</b>`;
+  const header = ` <b>${escapeHtml(config.profile.displayName)}</b>`;
   const parts = [header];
   if (welcome) parts.push(escapeHtml(welcome));
   if (isStart && canChatNow) {
@@ -1538,7 +1538,7 @@ async function handleGroupPanelCommand(env, requestOrigin, msg, config) {
       `━━━━━━━━━━━━━━━━`,
       `• 等级：<b>Lv.${ticket.level.current.level} ${escapeHtml(ticket.level.current.title)}</b>`,
       `• ${escapeHtml(config.community.currencyName)}：<b>${ticket.points}</b>  |  连续签到：<b>${ticket.streak} 天</b>`,
-      `• 徽章：${ticket.unlockedBadgeCount} / ${ticket.totalBadgeCount}  |  今日：${ticket.checkedInToday ? '✅ 已签' : '🌸 未签'}`,
+      `• 徽章：${ticket.unlockedBadgeCount} / ${ticket.totalBadgeCount}  |  今日：${ticket.checkedInToday ? '✅ 已签' : '未签'}`,
       `• <i>${escapeHtml(nextHint)}</i>`,
     ].join('\n');
 
@@ -1551,7 +1551,7 @@ async function handleGroupPanelCommand(env, requestOrigin, msg, config) {
       ],
     ];
     if (!ticket.checkedInToday) {
-      buttons.push([{ text: '🌸 立即签到领积分', callback_data: 'grp:checkin' }]);
+      buttons.push([{ text: '立即签到领积分', callback_data: 'grp:checkin' }]);
     }
     await tgCall(env, 'sendMessage', {
       chat_id: msg.chat.id,
@@ -1564,7 +1564,7 @@ async function handleGroupPanelCommand(env, requestOrigin, msg, config) {
   }
 
   const text = [
-    `🌸 <b>${escapeHtml(config.profile.displayName)}</b> · <i>${escapeHtml(config.profile.statusText)}</i>`,
+    ` <b>${escapeHtml(config.profile.displayName)}</b> · <i>${escapeHtml(config.profile.statusText)}</i>`,
     `${escapeHtml(config.profile.tagline)}`,
   ].join('\n\n');
 
@@ -3269,7 +3269,7 @@ export async function initiateChatFromMiniApp(env, requestOrigin, tgUser, config
     if (!alreadyPrompted) {
       await tgCall(env, 'sendMessage', {
         chat_id: Number(tgUser.id),
-        text: '💬 请直接在下方输入框打字（或发图片 / 语音）留言，主人看到后会尽快回复您 🌸',
+        text: '请直接留言，看到后会尽快回复',
       });
       if (env.TOPIC_MAP) {
         await env.TOPIC_MAP.put(promptCdKey, '1', { expirationTtl: 300 });
