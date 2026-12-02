@@ -1,31 +1,49 @@
 // Mini App REST API router (/api/*)
 
 import { sendTestProbeAlert } from './alerts.js';
-import { getBlockedSpamCount, getBlockedSpamToday } from './antispam.js';
+import {
+  getBlockedSpamCount,
+  getBlockedSpamOverview,
+  getBlockedSpamToday,
+  getBlockedUniqueCount,
+} from './antispam.js';
 import { authenticateRequest, parseAdminIds, signMediaToken, verifyMediaToken } from './auth.js';
 import {
   WEBHOOK_UPDATES_REV,
   WEBHOOK_UPDATES_REV_KEY,
   checkRateLimit,
+  ensureAdminCommandsSynced,
   ensureWebhookReactionSubscription,
   initiateChatFromMiniApp,
   resolveBotUsername,
+  resolveSpamHold,
   reviewPendingVisitor,
   sendAdminDirectVisitorReply,
   sendMusicTrackToUser,
   syncTelegramBotSurface,
 } from './bot.js';
+import { getSpamModelStats, resetSpamModel, resumeSpamModelBreaker } from './spamLearner.js';
 import { getLeaderboard, getMemberTicket, performCheckin } from './checkin.js';
 import {
   BADGE_CATALOG,
   LEVELS,
+  isSameUrlOrigin,
+  loadBannerConfigFast,
   loadPanelConfig,
+  loadWallpaperConfigFast,
   sanitizeAdminConfig,
   sanitizePublicConfig,
   savePanelConfig,
 } from './config.js';
-import { fetchProbeStatus } from './komari.js';
+import { fetchProbeStatus, summarizeNodes } from './komari.js';
+import { decorateAdminQuotaConfig, fetchQuotaSnapshot, testSingleQuotaItem } from './quota.js';
 import { isOwnerUnreachable, resolveInboxMode } from './inbox.js';
+
+async function buildAdminConfigResponse(cfg, env, inboxStatus = {}) {
+  const sanitized = sanitizeAdminConfig(cfg, env, inboxStatus);
+  sanitized.quota = await decorateAdminQuotaConfig(cfg.quota, env);
+  return sanitized;
+}
 import {
   DEFAULT_SEARCH_LIMIT,
   MAX_HISTORY_PAGE_LIMIT,
@@ -40,9 +58,11 @@ import { APP_VERSION } from './version.js';
 import { getVisitStats, recordMonthlyVisit } from './visitStats.js';
 import {
   handleAvatarProxy,
+  handleBannerProxy,
   handleMusicStreamProxy,
   handleSignedMediaProxy,
   handleStickerProxy,
+  handleWallpaperProxy,
   normalizeStickerObject,
   parseStickerPackName,
   tgCall,
@@ -183,6 +203,18 @@ function collectConfiguredStickerFileIds(cfg) {
 export async function handleApiRequest(request, env, url, ctx = null) {
   const path = url.pathname;
   const method = request.method.toUpperCase();
+
+  // Server-owned Telegram wallpaper proxy (zero URL file_id parameter; skips D1 music query; edge-cached when ?v= matches)
+  if (path === '/api/wallpaper' && method === 'GET') {
+    const wallpaper = await loadWallpaperConfigFast(env);
+    return handleWallpaperProxy(env, request, wallpaper, ctx);
+  }
+
+  // Server-owned Telegram profile banner proxy (independent of wallpaper/probe privacy scope; <= 2 MB)
+  if (path === '/api/banner' && method === 'GET') {
+    const banner = await loadBannerConfigFast(env);
+    return handleBannerProxy(env, request, banner, ctx);
+  }
 
   // Privacy-safe owner/bot card avatar proxy (never leaks numeric owner UID or BOT_TOKEN)
   // Strictly obeys server-stored config.profile.avatarMode; ignores any client query override.
@@ -390,15 +422,18 @@ export async function handleApiRequest(request, env, url, ctx = null) {
     let recentVisitors = [];
     let blockedSpamCount = 0;
     let blockedToday = 0;
+    let blockedUniqueUsers = 0;
+    let blockedUniqueUsersCapped = false;
     let pendingReviewCount = 0;
     let awaitingReplyCount = 0;
     let inboxStatus = null;
     let visitStats = null;
     if (auth.isAdmin) {
-      const [overview, spamCount, todaySpamCount, status, monthlyStats] = await Promise.all([
+      const [overview, spamCount, todaySpamCount, uniqueBlocked, status, monthlyStats] = await Promise.all([
         getVisitorOverview(env),
         getBlockedSpamCount(env),
         getBlockedSpamToday(env, config),
+        getBlockedUniqueCount(env),
         loadAdminInboxStatus(env),
         getVisitStats(env, config),
       ]);
@@ -406,6 +441,8 @@ export async function handleApiRequest(request, env, url, ctx = null) {
       recentVisitors = overview.recent;
       blockedSpamCount = spamCount;
       blockedToday = todaySpamCount;
+      blockedUniqueUsers = Number(uniqueBlocked?.uniqueUsers || 0);
+      blockedUniqueUsersCapped = Boolean(uniqueBlocked?.capped);
       pendingReviewCount = Number(overview.stats?.pendingReview || 0);
       awaitingReplyCount = Number(overview.stats?.awaitingReply || 0);
       inboxStatus = status;
@@ -426,14 +463,23 @@ export async function handleApiRequest(request, env, url, ctx = null) {
       isPreview: auth.isPreview,
       startParam: auth.startParam,
       config: publicConfig,
-      adminConfig: auth.isAdmin ? sanitizeAdminConfig(config, env, inboxStatus) : null,
+      adminConfig: auth.isAdmin ? await buildAdminConfigResponse(config, env, inboxStatus) : null,
       checkin,
       levels: LEVELS,
       badges: BADGE_CATALOG,
       visitorSummary,
       recentVisitors,
       blockedSpamCount,
-      ...(auth.isAdmin ? { visitStats, blockedToday, pendingReviewCount, awaitingReplyCount } : {}),
+      ...(auth.isAdmin
+        ? {
+            visitStats,
+            blockedToday,
+            blockedUniqueUsers,
+            blockedUniqueUsersCapped,
+            pendingReviewCount,
+            awaitingReplyCount,
+          }
+        : {}),
       appVersion: auth.isAdmin ? APP_VERSION : undefined,
     });
   }
@@ -500,8 +546,24 @@ export async function handleApiRequest(request, env, url, ctx = null) {
       return json({ ok: false, error: '探针已设为仅站长可见' }, 403);
     }
     const force = url.searchParams.get('force') === '1' && auth.isAdmin;
-    const probeData = await fetchProbeStatus(env, config.probe, { forceRefresh: force });
-    return json({ ok: true, ...probeData });
+    const probeData = await fetchProbeStatus(env, config.probe, { forceRefresh: force, includeSlots: true });
+    // Post-cache per-request filtering so admin & public visitors never poison the shared probe cache:
+    // - Always hide Komari `hidden: true` nodes from non-admins
+    // - Strip `billing` (price / expiry / remaining value) unless owner OR explicitly set to public
+    const showBilling = auth.isAdmin || config.probe.billingVisibility === 'public';
+    const rawNodes = Array.isArray(probeData.nodes) ? probeData.nodes : [];
+    let removedHidden = false;
+    const filteredNodes = [];
+    for (const node of rawNodes) {
+      if (!auth.isAdmin && node?.hidden === true) {
+        removedHidden = true;
+        continue;
+      }
+      const { hidden: _hidden, billing, ...rest } = node;
+      filteredNodes.push(showBilling && billing ? { ...rest, billing } : rest);
+    }
+    const summary = removedHidden ? summarizeNodes(filteredNodes) : probeData.summary;
+    return json({ ok: true, ...probeData, summary, nodes: filteredNodes });
   }
 
   // --- Admin-only endpoints ---
@@ -514,13 +576,114 @@ export async function handleApiRequest(request, env, url, ctx = null) {
     if (path === '/api/admin/visitors' && method === 'GET') {
       const search = url.searchParams.get('q') || '';
       const filter = url.searchParams.get('filter') || 'all';
-      const [data, blockedSpamCount, blockedToday, visitStats] = await Promise.all([
+      const [data, blockedSpamCount, blockedToday, uniqueBlocked, visitStats] = await Promise.all([
         listVisitors(env, { search, filter, limit: 80 }),
         getBlockedSpamCount(env),
         getBlockedSpamToday(env, config),
+        getBlockedUniqueCount(env),
         getVisitStats(env, config),
       ]);
-      return json({ ok: true, ...data, blockedSpamCount, blockedToday, visitStats });
+      return json({
+        ok: true,
+        ...data,
+        blockedSpamCount,
+        blockedToday,
+        blockedUniqueUsers: Number(uniqueBlocked?.uniqueUsers || 0),
+        blockedUniqueUsersCapped: Boolean(uniqueBlocked?.capped),
+        visitStats,
+      });
+    }
+
+    // GET /api/admin/blocked-logs — recent intercepted events (D1 spam_holds + blocked_logs) & local AI stats
+    if (path === '/api/admin/blocked-logs' && method === 'GET') {
+      const [overview, modelStats] = await Promise.all([
+        getBlockedSpamOverview(env, config, new Date(), { limit: env.DB ? 50 : 20 }),
+        getSpamModelStats(env),
+      ]);
+      const uniqueUids = Array.from(
+        new Set((overview.logs || []).map((l) => l.uid).filter((u) => /^\d+$/.test(u)))
+      );
+      const store = env?.TOPIC_MAP || env?.DB ? getStore(env) : null;
+      const statusMap = new Map();
+      if (uniqueUids.length > 0) {
+        await Promise.all(
+          uniqueUids.map(async (uid) => {
+            const [rec, bannedRaw] = await Promise.all([
+              store ? store.getVisitor(uid).catch(() => null) : null,
+              env?.TOPIC_MAP ? env.TOPIC_MAP.get(`banned:${uid}`).catch(() => null) : null,
+            ]);
+            const fallbackName = [rec?.first_name, rec?.last_name].filter(Boolean).join(' ').trim();
+            statusMap.set(uid, {
+              hasProfile: Boolean(rec),
+              banned: bannedRaw === '1',
+              fallbackName,
+              fallbackUsername: String(rec?.username || '').replace(/^@+/, ''),
+            });
+          })
+        );
+      }
+      const enrichedLogs = (overview.logs || []).map((item) => {
+        const st = item.uid ? statusMap.get(item.uid) : null;
+        return {
+          ...item,
+          name: item.name || st?.fallbackName || '',
+          username: item.username || st?.fallbackUsername || '',
+          hasProfile: Boolean(st?.hasProfile),
+          banned: Boolean(st?.banned),
+        };
+      });
+      return json({
+        ok: true,
+        total: overview.total,
+        today: overview.today,
+        uniqueUsers: overview.uniqueUsers,
+        uniqueUsersCapped: Boolean(overview.uniqueUsersCapped),
+        logs: enrichedLogs,
+        modelStats,
+      });
+    }
+
+    // POST /api/admin/blocked-logs/:id/resolve — release (and optionally learn ham/trust), ban+learn spam, or undo
+    const resolveHoldMatch = path.match(/^\/api\/admin\/blocked-logs\/([^/]+)\/resolve$/);
+    if (resolveHoldMatch && method === 'POST') {
+      let holdId = '';
+      try {
+        holdId = decodeURIComponent(resolveHoldMatch[1]);
+      } catch {
+        return json({ ok: false, error: '无效的拦截记录 ID 编码' }, 400);
+      }
+      const body = await readJsonBody(request);
+      const action = String(body?.action || '').trim();
+      if (!['release', 'release_trust', 'ban', 'undo'].includes(action)) {
+        return json({ ok: false, error: '无效的处理动作（仅支持 release / release_trust / ban / undo）' }, 400);
+      }
+      try {
+        const result = await resolveSpamHold(env, url.origin, holdId, action, {
+          learn: body?.learn !== false,
+          config,
+        });
+        return json(result);
+      } catch (err) {
+        return json({ ok: false, error: err?.message || '处理拦截记录失败' }, 400);
+      }
+    }
+
+    // GET /api/admin/spam-model — local online anti-spam model stats
+    if (path === '/api/admin/spam-model' && method === 'GET') {
+      const stats = await getSpamModelStats(env);
+      return json({ ok: true, stats });
+    }
+
+    // POST /api/admin/spam-model/reset — wipe learned samples & weights
+    if (path === '/api/admin/spam-model/reset' && method === 'POST') {
+      const res = await resetSpamModel(env);
+      return json(res, res.ok ? 200 : 400);
+    }
+
+    // POST /api/admin/spam-model/resume — resume after false-positive circuit breaker pause
+    if (path === '/api/admin/spam-model/resume' && method === 'POST') {
+      const res = await resumeSpamModelBreaker(env);
+      return json(res, res.ok ? 200 : 400);
     }
 
     // POST /api/admin/visitors/mark-all-read — batch clear all awaitingReply markers
@@ -810,7 +973,7 @@ export async function handleApiRequest(request, env, url, ctx = null) {
           sanitizePublicConfig(saved, env, true, url.origin, visitStats),
           env
         ),
-        adminConfig: sanitizeAdminConfig(saved, env, inboxStatus),
+        adminConfig: await buildAdminConfigResponse(saved, env, inboxStatus),
       });
     }
 
@@ -866,7 +1029,7 @@ export async function handleApiRequest(request, env, url, ctx = null) {
     // GET /api/admin/config
     if (path === '/api/admin/config' && method === 'GET') {
       const inboxStatus = await loadAdminInboxStatus(env);
-      return json({ ok: true, config: sanitizeAdminConfig(config, env, inboxStatus) });
+      return json({ ok: true, config: await buildAdminConfigResponse(config, env, inboxStatus) });
     }
 
     // POST /api/admin/status — 1-tap scene status & auto-reply quick switch from profile card
@@ -908,7 +1071,7 @@ export async function handleApiRequest(request, env, url, ctx = null) {
           sanitizePublicConfig(latestCfg, env, true, url.origin, visitStats),
           env
         ),
-        adminConfig: sanitizeAdminConfig(latestCfg, env, inboxStatus),
+        adminConfig: await buildAdminConfigResponse(latestCfg, env, inboxStatus),
       });
     }
 
@@ -969,14 +1132,15 @@ export async function handleApiRequest(request, env, url, ctx = null) {
       });
 
       // Sync Telegram description, menu button & commands when Bot-surface fields changed;
-      // otherwise still run one-time reaction Webhook upgrade if WEBHOOK_SECRET is configured.
+      // otherwise run one-time admin slash-command menu sync & reaction Webhook upgrade.
       if (env.BOT_TOKEN && /^https:\/\//i.test(url.origin)) {
         const bgWork =
           prevSurfaceSig !== nextSurfaceSig
             ? syncTelegramBotSurface(env, url.origin, saved, { persistUsername: false }).catch(() => {})
-            : env.WEBHOOK_SECRET
-              ? ensureWebhookReactionSubscription(env).catch(() => {})
-              : null;
+            : Promise.all([
+                ensureAdminCommandsSynced(env, saved).catch(() => {}),
+                env.WEBHOOK_SECRET ? ensureWebhookReactionSubscription(env).catch(() => {}) : null,
+              ]);
         if (bgWork) {
           if (ctx?.waitUntil) {
             ctx.waitUntil(bgWork);
@@ -998,22 +1162,40 @@ export async function handleApiRequest(request, env, url, ctx = null) {
           sanitizePublicConfig(latestCfg, env, true, url.origin, visitStats),
           env
         ),
-        adminConfig: sanitizeAdminConfig(latestCfg, env, inboxStatus),
+        adminConfig: await buildAdminConfigResponse(latestCfg, env, inboxStatus),
       });
     }
 
     // POST /api/admin/probe/test
     if (path === '/api/admin/probe/test' && method === 'POST') {
       const body = await readJsonBody(request);
+      const nextUrl = body?.url !== undefined ? body.url : config.probe.url;
+      const originChanged =
+        Boolean(config.probe.url) &&
+        Boolean(nextUrl) &&
+        !isSameUrlOrigin(config.probe.url, nextUrl);
+      if (originChanged && body?.apiKey === '********') {
+        return json({ ok: false, error: '更换探针域名后不能沿用旧密钥，请重新填写或清空 API Key 再测试' }, 400);
+      }
+      const explicitKeyProvided = body?.apiKey !== undefined && body?.apiKey !== '********';
       const testProbeConfig = {
         ...config.probe,
         ...(body || {}),
-        apiKey: body?.apiKey === '********' ? config.probe.apiKey : body?.apiKey ?? config.probe.apiKey,
+        apiKey: explicitKeyProvided
+          ? String(body.apiKey || '').trim()
+          : originChanged
+            ? ''
+            : config.probe.apiKey,
+        _skipEnvKeyFallback: originChanged || explicitKeyProvided,
       };
       if (!String(testProbeConfig.url || '').trim() && !testProbeConfig.demoMode) {
         return json({ ok: false, error: '请先填写探针地址再测试连接' }, 400);
       }
-      const result = await fetchProbeStatus(env, testProbeConfig, { forceRefresh: true });
+      const result = await fetchProbeStatus(env, testProbeConfig, {
+        forceRefresh: true,
+        skipCacheWrite: true,
+        includeSlots: false,
+      });
       return json({ ok: !result.error, ...result }, result.error ? 400 : 200);
     }
 
@@ -1024,6 +1206,30 @@ export async function handleApiRequest(request, env, url, ctx = null) {
         return json({ ok: false, error: '发送过于频繁，每分钟最多测试 3 次' }, 429);
       }
       const result = await sendTestProbeAlert(env, url.origin, config);
+      return json(result, result.ok ? 200 : 400);
+    }
+
+    // GET /api/admin/quota — admin-only lazy-loaded API quota & balance snapshot (10m KV cache, 24h stale fallback)
+    if (path === '/api/admin/quota' && method === 'GET') {
+      const forceRefresh = url.searchParams.get('force') === '1';
+      if (forceRefresh) {
+        const uid = String(auth.user?.id || 'admin');
+        if (!(await checkRateLimit(env, `rl:quota_refresh:${uid}`, 6, 60))) {
+          return json({ ok: false, error: '刷新过于频繁，请稍后再试（每分钟最多 6 次）' }, 429);
+        }
+      }
+      const snapshot = await fetchQuotaSnapshot(env, config.quota, { forceRefresh });
+      return json(snapshot, 200);
+    }
+
+    // POST /api/admin/quota/test — admin-only single-item connection test (no cache write, origin-bound)
+    if (path === '/api/admin/quota/test' && method === 'POST') {
+      const uid = String(auth.user?.id || 'admin');
+      if (!(await checkRateLimit(env, `rl:quota_test:${uid}`, 10, 60))) {
+        return json({ ok: false, error: '测试过于频繁，请稍后再试' }, 429);
+      }
+      const body = await readJsonBody(request);
+      const result = await testSingleQuotaItem(env, config.quota, body);
       return json(result, result.ok ? 200 : 400);
     }
 

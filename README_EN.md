@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" alt="RosePanel Bot Banner" width="100%" />
+<img src="docs/assets/banner-en.webp" alt="RosePanel Bot Banner" width="100%" />
 
 **Zero-group anti-spam Telegram PM bot where you chat, view stickers, and send photos right inside a 0.2s personal panel.**  
 Responsive dual-column layout across phones, foldables, iPad, and desktop — hosted free on Cloudflare Workers.
 
-✨ **v2.4.0 Bilingual Chinese / English UI · iOS / Android Narrow-Screen Polish · Zero-Key Curve-Drag Verification · Foldable / iPad Dual-Column**
+✨ **[v2.6.0](CHANGELOG.md) `/settop` Profile Image Banner · Silent 1st-Link Hold & 30d Recovery · Local D1 AI Self-Learning · Owner API Quota Board**
 
 [![Latest Release](https://img.shields.io/github/v/release/mango0114/rose-panel-bot?label=Release&logo=github&logoColor=white&labelColor=2E3136&color=A32952)](https://github.com/mango0114/rose-panel-bot/releases/latest)
 [![Stars](https://img.shields.io/github/stars/mango0114/rose-panel-bot?label=Stars&logo=github&logoColor=white&labelColor=2E3136&color=E56B92)](https://github.com/mango0114/rose-panel-bot/stargazers)
@@ -21,7 +21,7 @@ Responsive dual-column layout across phones, foldables, iPad, and desktop — ho
 
 [🇨🇳 简体中文](README.md) · [🇭🇰 繁體中文](README_ZH_TW.md) · **🇺🇸 English**
 
-[Quick Deploy](#deploy) · [Beginner Guide (ZH)](docs/SETUP_GUIDE.md) · [Live Demo](https://t.me/Rose202_bot) · [Upgrade](#upgrade) · [FAQ](#faq) · ❤️ [**Sponsors**](#sponsor)
+[Quick Deploy](#deploy) · [Beginner Guide (ZH)](docs/SETUP_GUIDE.md) · [Live Demo](https://t.me/Rose202_bot) · [Upgrade](#upgrade) · [Changelog](CHANGELOG.md) · [FAQ](#faq) · ❤️ [**Sponsors**](#sponsor)
 
 </div>
 
@@ -30,28 +30,16 @@ Responsive dual-column layout across phones, foldables, iPad, and desktop — ho
 
 ---
 
-<a id="whats-new"></a>
-## <img src="docs/assets/stickers/sparkle.webp" width="22" height="22" align="absmiddle" /> What's New in v2.4.0
-
-- **Full Bilingual Chinese / English Mini App UI**: Covers Card/Pass, Sites, Probe, Visitors, Leaderboard, Settings, Modals, Share Poster, and 0ms Splash. Pick **Auto (Telegram / System)**, **简体中文**, or **English** at the top of Settings with live preview, while visitors can switch locally anytime via the top-bar `EN / 中` button; unmodified built-in defaults auto-translate while custom owner copy stays untouched.
-- **iOS & Android Narrow-Screen (360px) Polish**: Added overflow/truncation guards across the top bar, compact music pill, 4-column badge wall, and admin stat cards for compact Android & iOS viewports, plus synchronous first-paint `data-lang` initialization.
-- **Atomic Inline CAPTCHA Locks & KV Flood Protection (v2.3.1)**: Step-nonce locks on inline verification callbacks, cooldown deduplication + atomic D1 counters for blocked-keyword floods, and tightened `/api/sticker` & `/api/avatar` auth.
-- **Self-Hosted Zero-Key Curve-Drag Verification (v2.3.0)**: Workers-rendered broken-curve PNG challenge with server-only target coordinates and touch thumb-lift — auto-escalates high-risk spam even without Cloudflare Turnstile keys.
-
-> See [CHANGELOG.md](CHANGELOG.md) for earlier releases.
-
----
-
 ## <img src="docs/assets/stickers/tulip.webp" width="22" height="22" align="absmiddle" /> What It Does
 
 | Feature | At a Glance |
 | :--- | :--- |
-| **🛡️ 5-Layer Anti-Spam + 5 Modes** | CAS blacklist, text de-obfuscation, Curve Drag / Sticker Quiz / Emoji / Quiz / Turnstile, probation review & edit guard |
+| **🛡️ 5-Layer Anti-Spam + 5 Modes** | CAS blacklist, text de-obfuscation, Curve Drag / Sticker Quiz / Emoji / Quiz / Turnstile, probation review, edit guard & blocked logs |
 | **💬 Zero-Group PM & In-Panel Chat** | Push DMs straight to `ADMIN_IDS` or `/bind` a Forum Topic group; reply with photos & recall inside the panel (+400% faster on D1) |
 | **🎵 Forward-to-Playlist & Turntable** | Forward Telegram audio to auto-build your playlist; ≤20MB streams in-panel, >20MB lossless auto-routes to Bot DM |
-| **📡 Multi-Protocol Server Probe** | Komari (with per-line latency & packet loss), Nezha v1/v0, NodeGet & generic JSON with optional offline/load alerts |
+| **📡 Multi-Protocol Server Probe** | Komari (with billing, 12-slot ping heatmap & packet loss), Nezha v1/v0, NodeGet & generic JSON with optional offline/load alerts |
 | **🌐 Public & Private Sites** | Personal links card with server-isolated owner-only private bookmarks, QR share posters, `src_` attribution & monthly visits |
-| **🎨 Dual-Column, Bilingual & 5 Themes** | Adapts from 360px iOS / Android phones to foldables (iPhone Duo), iPad & desktop; built-in EN / 中文 toggle, stepless daylight slider & optional pixel pets |
+| **🎨 Dual-Column, Wallpapers & 5 Themes** | Adapts from phones to foldables, iPad & desktop; built-in EN / 中文 toggle, `/setbg` random wallpapers, stepless daylight slider & optional pixel pets |
 | **🌸 Group Check-in & Badges (Optional)** | Off by default with zero overhead; toggle on for `/checkin` streaks, 7 tiers, 8 SVG enamel badges & leaderboard |
 
 ---
@@ -218,6 +206,15 @@ Switch anytime inside **⚙️ Settings → 防骚扰验证** (or disable verifi
 
 <a id="faq"></a>
 ## <img src="docs/assets/stickers/ok.webp" width="22" height="22" align="absmiddle" /> FAQ
+
+<details>
+<summary><b>Free Telegram accounts can't block direct DMs — is this still useful without Premium?</b></summary>
+
+To be transparent: Telegram's "My Contacts & Premium Users only" DM lock does require Telegram Premium, so chatting loudly in public big groups on your main account can still attract group scrapers. Even without Premium, RosePanel is still genuinely useful:
+1. **Hide your main account from external scrapers**: clear your main `@username`, disable phone lookup & forwarded-message linking, and only share `@your_bot` publicly (forums, GitHub, blog, channels). Strangers must pass the 5-layer shield and two-way replies never expose your main UID or handle.
+2. **Zero-Premium placements**: `@your_bot` is natively clickable inside a free 70-char profile bio, and free accounts can also attach a 1-person Personal Channel for long intros & links (1-tap templates are built into **Share** and **⚙️ Settings → Welcome**).
+3. **Private console & auto-reply desk**: pin the bot for your Komari/Nezha probe dashboard (with billing & 12-slot ping heatmap), private bookmarks, audio playlist, and keyword auto-replies regardless of Premium status.
+</details>
 
 <details>
 <summary><b>Can I use it without creating a Telegram group?</b></summary>
