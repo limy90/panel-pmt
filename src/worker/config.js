@@ -712,7 +712,7 @@ export const DEFAULT_CONFIG = {
     honeypotAction: 'cooldown', // cooldown | ban (default cooldown prevents permanent lockout on human misclick)
     blockedKeywords: '',
     stickerChallenges: [],
-    welcomeText: '\n点击下方「开始」完成简单人机验证后，即可直接发送消息',
+    welcomeText: '点击下方「开始」完成简单人机验证后，即可直接发送消息',
     welcomeImageUrl: '',
     syncBotDescription: true,
     showChatMenuButton: true,
